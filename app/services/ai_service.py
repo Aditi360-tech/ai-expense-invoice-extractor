@@ -18,69 +18,83 @@ def extract_invoice_data(raw_text):
 
     Extract invoice information EXACTLY from the OCR text.
 
-    Rules:
+    STRICT RULES:
     1. Return ONLY valid JSON
-    2. Do NOT add markdown
-    3. Do NOT hallucinate values
-    4. Keep values exactly as present
-    5. If data missing return null
-    6. Currency should be ISO format like INR/USD
-    7. Extract exact item names carefully
+    2. Do NOT add explanations
+    3. Do NOT add markdown
+    4. Do NOT add notes
+    5. Do NOT hallucinate values
+    6. Keep values exactly as present
+    7. If a field is missing return null
+    8. Currency should be ISO format like INR/USD
+    9. Extract exact item names carefully
 
-    Expected JSON:
+    Expected JSON format:
 
     {{
-    "vendor_name": "",
-    "invoice_number": "",
-    "invoice_date": "",
-    "total_amount": "",
-    "tax_amount": "",
-    "currency": "",
-    "payment_method": "",
-    "items": [
+      "vendor_name": "",
+      "invoice_number": "",
+      "invoice_date": "",
+      "total_amount": "",
+      "tax_amount": "",
+      "currency": "",
+      "payment_method": "",
+      "items": [
         {{
-        "item_name": "",
-        "item_quantity": "",
-        "item_rate": "",
-        "item_amount": ""
+          "item_name": "",
+          "item_quantity": "",
+          "item_rate": "",
+          "item_amount": ""
         }}
-    ]
+      ]
     }}
 
     OCR TEXT:
     {raw_text}
     """
 
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ],
-        temperature=0
-    )
-
-    result = response.choices[0].message.content
-
     try:
 
-        # Remove markdown code blocks if present
+        response = client.chat.completions.create(
+            model="meta-llama/llama-4-scout-17b-16e-instruct",
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            temperature=0,
+            max_tokens=1024
+        )
+
+        result = response.choices[0].message.content
+
+        # Remove markdown if present
         result = re.sub(r"```json", "", result)
         result = re.sub(r"```", "", result)
 
-        # Clean whitespace
         result = result.strip()
 
-        parsed_json = json.loads(result)
+        # Extract only JSON object
+        json_match = re.search(r'\{.*\}', result, re.DOTALL)
 
-        return parsed_json
+        if not json_match:
+            raise ValueError("No valid JSON found in AI response")
+
+        json_string = json_match.group()
+
+        parsed_json = json.loads(json_string)
+
+        return {
+            "success": True,
+            "data": parsed_json
+        }
 
     except Exception as e:
 
         return {
+            "success": False,
             "error": "Failed to parse AI response",
             "exception": str(e),
-            "raw_response": result
+            "raw_response": result if 'result' in locals() else None
         }
