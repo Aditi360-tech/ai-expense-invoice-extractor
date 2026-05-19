@@ -1,12 +1,15 @@
-import os
-
-ALLOWED_EXTENSIONS = [".jpg", ".jpeg", ".png", ".pdf"]
+ALLOWED_EXTENSIONS = [
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".pdf",
+]
 
 def validate_file(filename):
-    """
-    Validate uploaded file type.
-    """
 
-    ext = os.path.splitext(filename)[1].lower()
+    filename = filename.lower()
 
-    return ext in ALLOWED_EXTENSIONS
+    return any(
+        filename.endswith(ext)
+        for ext in ALLOWED_EXTENSIONS
+    )

@@ -1,100 +1,235 @@
 import os
 import json
-import re
 
-from groq import Groq
+import google.generativeai as genai
+
 from dotenv import load_dotenv
+from PIL import Image
+import fitz
 
 load_dotenv()
 
-client = Groq(
-    api_key=os.getenv("GROQ_API_KEY")
+genai.configure(
+    api_key=os.getenv("GEMINI_API_KEY")
 )
 
-def extract_invoice_data(raw_text):
+model = genai.GenerativeModel(
+    "models/gemini-2.5-flash"
+)
 
-    prompt = f"""
-    You are a highly accurate invoice extraction AI.
 
-    Extract invoice information EXACTLY from the OCR text.
+def convert_pdf_to_images(pdf_path):
 
-    STRICT RULES:
-    1. Return ONLY valid JSON
-    2. Do NOT add explanations
-    3. Do NOT add markdown
-    4. Do NOT add notes
-    5. Do NOT hallucinate values
-    6. Keep values exactly as present
-    7. If a field is missing return null
-    8. Currency should be ISO format like INR/USD
-    9. Extract exact item names carefully
+    doc = fitz.open(pdf_path)
 
-    Expected JSON format:
+    image_paths = []
 
-    {{
-      "vendor_name": "",
-      "invoice_number": "",
-      "invoice_date": "",
-      "total_amount": "",
-      "tax_amount": "",
-      "currency": "",
-      "payment_method": "",
-      "items": [
-        {{
-          "item_name": "",
-          "item_quantity": "",
-          "item_rate": "",
-          "item_amount": ""
-        }}
-      ]
-    }}
+    for page_number in range(len(doc)):
 
-    OCR TEXT:
-    {raw_text}
-    """
+        page = doc.load_page(page_number)
 
-    try:
+        pix = page.get_pixmap()
 
-        response = client.chat.completions.create(
-            model="meta-llama/llama-4-scout-17b-16e-instruct",
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0,
-            max_tokens=1024
+        image_path = f"app/uploads/page_{page_number}.png"
+
+        pix.save(image_path)
+
+        image_paths.append(image_path)
+
+    return image_paths
+
+
+def extract_invoice_data(file_path):
+
+    images = []
+
+    # PDF
+    if file_path.lower().endswith(".pdf"):
+
+        image_paths = convert_pdf_to_images(
+            file_path
         )
 
-        result = response.choices[0].message.content
+        for path in image_paths:
 
-        # Remove markdown if present
-        result = re.sub(r"```json", "", result)
-        result = re.sub(r"```", "", result)
+            images.append(
+                Image.open(path)
+            )
 
-        result = result.strip()
+    # Image
+    else:
 
-        # Extract only JSON object
-        json_match = re.search(r'\{.*\}', result, re.DOTALL)
+        images.append(
+            Image.open(file_path)
+        )
 
-        if not json_match:
-            raise ValueError("No valid JSON found in AI response")
+    prompt = """
+You are an expert invoice and receipt extraction AI.
 
-        json_string = json_match.group()
+Analyze ALL pages carefully.
 
-        parsed_json = json.loads(json_string)
+IMPORTANT:
+This document may be:
+- a photographed physical receipt
+- thermal paper receipt
+- restaurant bill
+- handheld mobile photo
 
-        return {
-            "success": True,
-            "data": parsed_json
-        }
+Even if image quality is imperfect,
+extract all invoice/receipt information carefully.
 
-    except Exception as e:
+Restaurant bills and thermal receipts are also valid invoices.
 
-        return {
-            "success": False,
-            "error": "Failed to parse AI response",
-            "exception": str(e),
-            "raw_response": result if 'result' in locals() else None
-        }
+Do NOT reject photographed receipts.
+
+IMPORTANT RULES:
+
+1. Some invoices span multiple pages
+2. Extract ALL items from ALL pages
+3. Detect FINAL TOTAL from ALL pages
+4. Detect PAYMENT METHOD from ALL pages
+5. Detect TOTAL TAX from ALL pages
+6. Return ONLY valid JSON
+7. Do NOT return markdown
+8. Do NOT add explanations
+9. Do NOT hallucinate values
+10. If field missing return empty string
+11. Currency must be ISO format like INR/USD
+12. Extract ALL line items carefully
+13. Do NOT skip discounted items
+14. item_rate should represent ORIGINAL item price
+15. item_amount should represent FINAL payable amount
+16. If discounts are present, associate them with the item above
+17. Carefully detect discount-adjusted prices
+18. Thermal-paper restaurant bills are valid receipts
+19. Extract GST/CGST/SGST taxes carefully
+20. Detect totals even if alignment is imperfect
+21. Detect invoice number and date even from blurry images
+
+IMPORTANT EXAMPLE:
+
+Original Price: 2099
+Discount: -1100
+Final Payable: 999
+
+Then:
+
+"item_rate": "2099.00"
+"item_amount": "999.00"
+
+Detect payment methods like:
+- UPI
+- CASH
+- CARD
+- NET BANKING
+
+Return ONLY valid JSON.
+
+Expected JSON:
+
+{
+  "vendor_name": "",
+  "invoice_number": "",
+  "invoice_date": "",
+  "total_amount": "",
+  "tax_amount": "",
+  "currency": "",
+  "payment_method": "",
+  "items": [
+    {
+      "item_name": "",
+      "item_quantity": "",
+      "item_rate": "",
+      "item_amount": ""
+    }
+  ]
+}
+"""
+
+    response = model.generate_content(
+        [prompt] + images
+    )
+
+    result = response.text.strip()
+
+    result = result.replace("```json", "")
+    result = result.replace("```", "")
+    result = result.strip()
+
+    parsed_json = json.loads(result)
+
+    return parsed_json
+
+    prompt = """
+You are an expert invoice and receipt extraction AI.
+
+Analyze the uploaded invoice/receipt carefully and extract ALL information accurately.
+
+IMPORTANT RULES:
+
+1. Return ONLY valid JSON
+2. Do NOT return markdown
+3. Do NOT add explanations
+4. Do NOT hallucinate values
+5. If value missing return empty string
+6. Extract ALL items present in the invoice
+7. Do NOT skip discounted items
+8. Carefully identify FINAL payable total
+9. Carefully identify TOTAL TAX
+10. Carefully identify PAYMENT METHOD
+11. Currency must be ISO format like INR/USD
+12. Quantity should be numeric only
+13. item_rate should be original item price
+14. item_amount should be final payable item amount
+15. Include discounted items correctly
+16. Detect payment methods like:
+   - UPI
+   - CASH
+   - CARD
+   - NET BANKING
+
+VERY IMPORTANT:
+
+- "Total", "Grand Total", "Amount Paid", or "Final Amount"
+  usually represents total_amount
+
+- "Total Tax", "GST", "CGST+SGST", or "VAT"
+  represents tax_amount
+
+- Do NOT miss any line items
+
+Expected JSON format:
+
+{
+  "vendor_name": "",
+  "invoice_number": "",
+  "invoice_date": "",
+  "total_amount": "",
+  "tax_amount": "",
+  "currency": "",
+  "payment_method": "",
+  "items": [
+    {
+      "item_name": "",
+      "item_quantity": "",
+      "item_rate": "",
+      "item_amount": ""
+    }
+  ]
+}
+"""
+
+    response = model.generate_content(
+        [prompt, image]
+    )
+
+    result = response.text.strip()
+
+    # Remove markdown
+    result = result.replace("```json", "")
+    result = result.replace("```", "")
+    result = result.strip()
+
+    parsed_json = json.loads(result)
+
+    return parsed_json

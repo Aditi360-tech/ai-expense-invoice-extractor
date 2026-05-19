@@ -1,10 +1,7 @@
 fastapi
 uvicorn
 python-multipart
-pillow
-pytesseract
-pdf2image
-pymupdf
-groq
 python-dotenv
-pydantic
+google-generativeai
+pillow
+pymupdf
